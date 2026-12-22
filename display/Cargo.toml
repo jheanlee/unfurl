@@ -1,0 +1,10 @@
+[package]
+name = "unfurl-display"
+license.workspace = true
+version.workspace = true
+authors.workspace = true
+repository.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]

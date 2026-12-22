@@ -1,0 +1,11 @@
+[workspace]
+resolver = "3"
+members = ["display", "host"]
+
+[workspace.package]
+version = "0.1.0"
+authors = ["Jhe-An Lee <jheanlee2008@gmail.com>"]
+repository = "https://github.com/jheanlee/unfurl"
+license = "GPL-3"
+edition = "2024"
+rust-version = "1.95"
