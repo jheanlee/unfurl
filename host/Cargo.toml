@@ -8,5 +8,9 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-tokio = { version = "1.55.0", features = ["macros", "net", "rt", "rt-multi-thread", "time", "signal"] }
+tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "time", "signal"] }
 libc = "0.2.192"
+yuv = "0.8.23"
+openh264 = "0.9.10"
+bytes = "1.12.2"
+tokio-util = "0.7.20"

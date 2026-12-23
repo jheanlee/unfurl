@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (c) 2026 Jhe-An Lee
  */
+
 use crate::linux::display::DisplayMode;
 
 // Generates an EDID 1.4 block
