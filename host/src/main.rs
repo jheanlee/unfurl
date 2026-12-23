@@ -3,4 +3,8 @@
  * Copyright (c) 2026 Jhe-An Lee
  */
 
-fn main() {}
+mod error;
+mod linux;
+
+#[tokio::main]
+async fn main() {}
