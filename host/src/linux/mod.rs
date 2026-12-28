@@ -3,7 +3,7 @@
  * Copyright (c) 2026 Jhe-An Lee
  */
 
-pub mod display;
+pub mod backends;
 mod edid;
 mod encoder;
 mod ffi;

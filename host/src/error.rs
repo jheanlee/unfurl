@@ -9,6 +9,9 @@ pub enum Error {
     EVDIError(&'static str),
     IoError(std::io::Error),
     Encode(String),
+    DisplayNotFound(u32),
+    DisplayClosed,
+    DispatchClosed,
 }
 
 impl std::fmt::Display for Error {
@@ -18,6 +21,9 @@ impl std::fmt::Display for Error {
             Self::EVDIError(s) => write!(f, "EVDI error: {s}"),
             Self::IoError(e) => write!(f, "IO error: {e}"),
             Self::Encode(s) => write!(f, "Encode error: {s}"),
+            Self::DisplayNotFound(id) => write!(f, "display {id} not found"),
+            Self::DisplayClosed => write!(f, "display is closed"),
+            Self::DispatchClosed => write!(f, "display dispatch is closed"),
         }
     }
 }
