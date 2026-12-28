@@ -3,6 +3,7 @@
  * Copyright (c) 2026 Jhe-An Lee
  */
 
+use crate::display::{DisplayFuture, DisplayHandle, DisplayMode, DisplayParts, DisplayRunner};
 use crate::error::Error;
 use crate::linux::edid::generate_edid;
 use crate::linux::encoder::{H264Encoder, PixelFormat};
@@ -19,16 +20,10 @@ use std::time::Duration;
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::select;
-use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
-
-pub struct DisplayMode {
-    pub height: u32,
-    pub width: u32,
-    pub refresh_rate: u32,
-}
 
 #[derive(Default)]
 struct Event {
@@ -59,36 +54,23 @@ impl Drop for Buffer {
     }
 }
 
-pub struct Display {
+pub(crate) struct EvdiDisplayRunner {
+    command_rx: mpsc::UnboundedReceiver<Command>,
     cancellation_token: CancellationToken,
     handle: NonNull<c_void>,
     buffer: Option<Buffer>,
-    sender: Sender<Bytes>,
+    buffer_tx: mpsc::Sender<Bytes>,
 }
 
-impl Display {
-    pub fn new(
-        cancellation_token: CancellationToken,
-        display_mode: DisplayMode,
-        sender: Sender<Bytes>,
-    ) -> Result<Self, Error> {
-        let edid = generate_edid(&display_mode).ok_or(Error::UnsupportedDisplayMode)?;
-        let handle = NonNull::new(unsafe { evdi_open_attached_to_fixed(std::ptr::null(), 0) })
-            .ok_or(Error::EVDIError("cannot open EVDI"))?;
-        unsafe { evdi_connect2(handle.as_ptr(), edid.as_ptr(), edid.len() as _, 0, 0) };
-        Ok(Self {
-            cancellation_token,
-            handle,
-            buffer: None,
-            sender,
-        })
-    }
+struct EvdiDisplayHandle {
+    id: u32,
+    cancellation_token: CancellationToken,
+    command_tx: mpsc::UnboundedSender<Command>,
+}
 
+impl EvdiDisplayRunner {
     fn resize(&mut self, mode: evdi_mode, id: c_int) -> Result<(), Error> {
-        self.buffer = None;
-
         if mode.width <= 0 || mode.height <= 0 {
-            // should not happen
             return Err(Error::UnsupportedDisplayMode);
         }
 
@@ -136,7 +118,7 @@ impl Display {
         unsafe { evdi_grab_pixels(self.handle.as_ptr(), buffer.rects.as_mut_ptr(), &mut count) };
 
         if count > 0 {
-            match self.sender.try_reserve() {
+            match self.buffer_tx.try_reserve() {
                 Ok(permit) => {
                     let bytes = buffer
                         .encoder
@@ -152,7 +134,7 @@ impl Display {
         Ok(())
     }
 
-    pub async fn run(&mut self) -> Result<(), Error> {
+    async fn _run(&mut self) -> Result<(), Error> {
         let raw_fd = unsafe { evdi_get_event_ready(self.handle.as_ptr()) };
         let flags = unsafe { libc::fcntl(raw_fd, libc::F_GETFL) };
         if flags < 0 || unsafe { libc::fcntl(raw_fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
@@ -178,7 +160,6 @@ impl Display {
             }
 
             select! {
-                biased;
                 _ = self.cancellation_token.cancelled() => { break; }
                 guard = fd.readable() => {
                     let mut guard = guard?;
@@ -205,6 +186,42 @@ impl Display {
                         buffer_id += 1;
                     }
                 }
+                command = self.command_rx.recv() => match command {
+                    Some(Command::Resize { mode, reply }) => {
+                        let Some(edid) = generate_edid(&mode) else {
+                            let _ = reply.send(Err(Error::UnsupportedDisplayMode));
+                            continue;
+                        };
+
+                        unsafe { evdi_disconnect(self.handle.as_ptr()) };
+                        sleep(Duration::from_millis(100)).await;
+                        unsafe {
+                            evdi_connect2(
+                                self.handle.as_ptr(),
+                                edid.as_ptr(),
+                                edid.len() as _,
+                                0,
+                                0,
+                            );
+                        }
+
+                        let pixel_format = self
+                            .buffer
+                            .as_ref()
+                            .map(|buffer| u32::from(buffer.pixel_format))
+                            .unwrap_or(u32::from_le_bytes(*b"XR24"));   // fallback
+                        let res = self.resize(evdi_mode {
+                            width: mode.width as c_int,
+                            height: mode.height as c_int,
+                            refresh_rate: mode.refresh_rate as c_int,
+                            bits_per_pixel: 32, // https://github.com/DisplayLink/evdi/blob/51748043f3f884a9eff38f11a7cf90daaa3de755/module/evdi_fb.c#L270
+                            pixel_format,
+                        }, buffer_id);
+                        let _ = reply.send(res);
+                        buffer_id += 1;
+                    }
+                    None => break,
+                },
                 _ = sleep(Duration::from_millis(1)),
                     if !pending_update && self.buffer.is_some() => {}
             }
@@ -214,7 +231,7 @@ impl Display {
     }
 }
 
-impl Drop for Display {
+impl Drop for EvdiDisplayRunner {
     fn drop(&mut self) {
         self.buffer = None;
         unsafe {
@@ -222,4 +239,69 @@ impl Drop for Display {
             evdi_close(self.handle.as_ptr());
         }
     }
+}
+
+impl DisplayRunner for EvdiDisplayRunner {
+    fn new(
+        id: u32,
+        cancellation_token: CancellationToken,
+        display_mode: DisplayMode,
+    ) -> Result<(Box<dyn DisplayHandle>, Box<dyn DisplayRunner>, DisplayParts), Error> {
+        let edid = generate_edid(&display_mode).ok_or(Error::UnsupportedDisplayMode)?;
+        let handle = NonNull::new(unsafe { evdi_open_attached_to_fixed(std::ptr::null(), 0) })
+            .ok_or(Error::EVDIError("cannot open EVDI"))?;
+        unsafe { evdi_connect2(handle.as_ptr(), edid.as_ptr(), edid.len() as _, 0, 0) };
+
+        let (buffer_tx, buffer_rx) = mpsc::channel(1);
+        let (command_tx, command_rx) = mpsc::unbounded_channel();
+
+        let control: Box<dyn DisplayHandle> = Box::new(EvdiDisplayHandle {
+            id,
+            cancellation_token: cancellation_token.clone(),
+            command_tx,
+        });
+        let display: Box<dyn DisplayRunner> = Box::new(Self {
+            cancellation_token,
+            handle,
+            buffer: None,
+            command_rx,
+            buffer_tx,
+        });
+
+        Ok((control, display, DisplayParts { rx: buffer_rx }))
+    }
+
+    fn run(&mut self) -> DisplayFuture<'_> {
+        Box::pin(async move { self._run().await })
+    }
+}
+
+impl DisplayHandle for EvdiDisplayHandle {
+    fn id(&self) -> u32 {
+        self.id
+    }
+
+    fn cancel(&self) {
+        self.cancellation_token.cancel();
+    }
+
+    fn resize(&self, mode: DisplayMode) -> DisplayFuture<'_> {
+        Box::pin(async move {
+            let (reply_tx, reply_rx) = oneshot::channel();
+            self.command_tx
+                .send(Command::Resize {
+                    mode,
+                    reply: reply_tx,
+                })
+                .map_err(|_| Error::DisplayClosed)?;
+            reply_rx.await.map_err(|_| Error::DisplayClosed)?
+        })
+    }
+}
+
+enum Command {
+    Resize {
+        mode: DisplayMode,
+        reply: oneshot::Sender<Result<(), Error>>,
+    },
 }

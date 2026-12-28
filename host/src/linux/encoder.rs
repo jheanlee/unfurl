@@ -31,6 +31,15 @@ impl TryFrom<u32> for PixelFormat {
     }
 }
 
+impl From<PixelFormat> for u32 {
+    fn from(value: PixelFormat) -> Self {
+        match value {
+            PixelFormat::Bgra => u32::from_le_bytes(*b"XR24"),
+            PixelFormat::Rgba => u32::from_le_bytes(*b"XB24"),
+        }
+    }
+}
+
 pub struct H264Encoder {
     encoder: openh264::encoder::Encoder,
     image: YuvPlanarImageMut<'static, u8>,

@@ -7,10 +7,17 @@ repository.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+default = ["gui"]
+gui = ["dep:iced"]
+
 [dependencies]
-tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "time", "signal"] }
-libc = "0.2.192"
-yuv = "0.8.23"
-openh264 = "0.9.10"
+tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "time", "signal", "sync"] }
+iced = { version = "0.14.0", optional = true, features = ["default", "tokio"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
 bytes = "1.12.2"
-tokio-util = "0.7.20"
+libc = "0.2.192"
+openh264 = "0.9.10"
+tokio-util = { version = "0.7.20", features = ["join-map"] }
+yuv = "0.8.23"

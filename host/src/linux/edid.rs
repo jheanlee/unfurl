@@ -3,7 +3,7 @@
  * Copyright (c) 2026 Jhe-An Lee
  */
 
-use crate::linux::display::DisplayMode;
+use crate::display::DisplayMode;
 
 // Generates an EDID 1.4 block
 pub fn generate_edid(mode: &DisplayMode) -> Option<[u8; 128]> {
